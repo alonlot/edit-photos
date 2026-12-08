@@ -1,0 +1,5 @@
+# Personal photos and all intermediate results stay local
+work/
+models/
+*.pyc
+__pycache__/
