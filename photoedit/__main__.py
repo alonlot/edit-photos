@@ -52,7 +52,7 @@ def cmd_cutout(a):
 def cmd_composite(a):
     from .composite import Spec, run
     d = json.loads(Path(a.spec).read_text()) if a.spec else {}
-    for k in ("target", "subject", "out", "flip", "exposure", "color", "contrast", "saturation", "erode", "feather", "ao",
+    for k in ("target", "subject", "out", "flip", "exposure", "color", "contrast", "saturation", "tone", "relight", "deshade", "skin_chroma", "wrap", "occ_shade", "erode", "feather", "ao",
               "seg_model", "occ_model", "scale"):
         v = getattr(a, k, None)
         if v is not None and v is not False:
@@ -128,6 +128,12 @@ def main(argv=None):
     q.add_argument("--color", type=float, help="0..1 white-balance match strength (default 0.6)")
     q.add_argument("--contrast", type=float, help="subject contrast factor (default 1)")
     q.add_argument("--saturation", type=float, help="subject saturation factor (default 1)")
+    q.add_argument("--tone", type=float, help="0..1 face tone-curve match to neighbors (default 0.8)")
+    q.add_argument("--relight", type=float, help="0..1 light-direction match to neighbors (default 0.8)")
+    q.add_argument("--deshade", type=float, help="0..1 remove source face shading (default 0.75)")
+    q.add_argument("--skin-chroma", dest="skin_chroma", type=float, help="0..1 shadow/highlight skin color match (default 0.8)")
+    q.add_argument("--wrap", type=float, help="0..1 light wrap from background onto edges (default 0.15)")
+    q.add_argument("--occ-shade", dest="occ_shade", type=float, help="0..1 shade near people in front (default 0.2)")
     q.add_argument("--light", help="angle_from_deg,strength (180 = from left)")
     q.add_argument("--blacks", help="auto | 0..1 black-level (haze) match strength, 0 = off")
     q.add_argument("--blur", help="auto | sigma"); q.add_argument("--grain", help="auto | sigma")

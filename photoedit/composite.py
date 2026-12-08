@@ -32,6 +32,12 @@ class Spec:
     color: float = 0.6                # 0..1 strength of white-balance match (people differ in skin tone)
     contrast: float = 1.0             # >1 more contrast on the subject, <1 less (haze, backlight)
     saturation: float = 1.0           # <1 for hazy/overcast targets, >1 for vivid ones
+    tone: float = 0.8                 # 0..1 match face tone curve (exposure+contrast) to neighbors
+    relight: float = 0.8              # 0..1 replace source side/top light with the neighbors' light
+    deshade: float = 0.75             # 0..1 remove the source's large-scale face shading
+    skin_chroma: float = 0.8          # 0..1 match skin color in shadows vs highlights
+    wrap: float = 0.15                # 0..1 background light spilling onto the subject's edges
+    occ_shade: float = 0.2            # 0..1 darkening of the subject close to people in front
     light: list[float] | None = None  # [angle_from_deg, strength], 180 = light from left
     blacks: str | float = "auto"      # "auto" matches black level/haze near the subject; 0 = off
     blur: str | float = "auto"
@@ -155,17 +161,41 @@ def run(spec: Spec) -> dict:
     src_lin = H.skin_linear_mean(rgb, fbox)
     ref_lin = np.median([H.skin_linear_mean(target, H.skin_box(f, target.shape)) for f in refs], 0)
     gains = H.light_gains(src_lin, ref_lin, spec.exposure, spec.color)
-    goal = src_lin * gains          # skin color we want to end with
-    base = rgb.copy()
-    total = gains.copy()
-    for _ in range(3):              # gains and black lift interact: iterate to converge
-        rgb = H.apply_gains(base, total, spec.contrast)
-        if blk > 0:
-            s_black = H.dark_point(rgb, inside)
-            if t_black.mean() > s_black.mean():
-                rgb = H.lift_blacks(rgb, s_black, s_black + (t_black - s_black) * blk)
-        total = np.clip(total * goal / np.maximum(H.skin_linear_mean(rgb, fbox), 1e-4), 0.2, 5.0)
-    report["light_gains_rgb"] = [round(float(v), 3) for v in total]
+    rgb = H.apply_gains(rgb, gains, spec.contrast)
+    report["light_gains_rgb"] = [round(float(v), 3) for v in gains]
+
+    core = H.face_core(sface_s, rgb.shape)
+    hbox = H.head_box(sface_s, rgb.shape)
+    ref_cores = [H.face_core(f, target.shape) for f in refs]
+    # 0) remove the source light's shading and its shadow/highlight colors on the skin
+    rgb = H.deshade(rgb, hbox, spec.deshade)
+    if spec.skin_chroma > 0:
+        ref_px = np.concatenate([cv2.cvtColor(target[y0_:y1_, x0_:x1_], cv2.COLOR_RGB2LAB).reshape(-1, 3)
+                                 for (x0_, y0_, x1_, y1_) in ref_cores]).astype(np.float32)
+        smask = H.skin_mask(rgb, core, hbox) * (a > 0)
+        rgb = H.chroma_by_light(rgb, core, ref_px, smask, spec.skin_chroma)
+    # 1) light direction: remove the source's side/top light, use the neighbors' light
+    ref_dir = tuple(np.median([H.light_dir(target, c) for c in ref_cores], 0))
+    src_dir = H.light_dir(rgb, core)
+    if spec.relight > 0:
+        rgb, field = H.match_light_dir(rgb, core, hbox, ref_dir, spec.relight)
+        report["relight_field"] = field
+    # 2) haze: same black level and black color as the target near the subject
+    if blk > 0:
+        s_black = H.dark_point(rgb, inside)
+        if t_black.mean() > s_black.mean():
+            rgb = H.lift_blacks(rgb, s_black, s_black + (t_black - s_black) * blk)
+    # 3) tone curve: face tones (exposure, contrast, highlight roll-off) like the neighbors
+    ref_q = np.median([H.face_tone(target, c) for c in ref_cores], 0)
+    src_q = H.face_tone(rgb, core)
+    if spec.tone > 0:
+        m = H.skin_mask(rgb, core, hbox)[..., None] * (a[..., None] > 0)
+        toned = H.tone_match(rgb, src_q, ref_q, spec.tone)
+        rgb = (rgb * (1 - m) + toned * m).astype(np.uint8)
+    report["face_tone_q5_95"] = {"source": [round(float(v)) for v in src_q],
+                                 "ref": [round(float(v)) for v in ref_q]}
+    report["light_dir_lr_tb"] = {"source": [round(v, 3) for v in src_dir],
+                                 "ref": [round(float(v), 3) for v in ref_dir]}
     report["black_level"] = {"target": [round(float(v), 1) for v in t_black],
                              "subject_now": [round(float(v), 1) for v in H.dark_point(rgb, inside)]}
     if spec.saturation != 1.0:
@@ -198,6 +228,12 @@ def run(spec: Spec) -> dict:
     canvas_a[ty0:ty1, tx0:tx1] = a[sy0:sy0 + ty1 - ty0, sx0:sx0 + tx1 - tx0]
     box = (tx0, ty0, tx1, ty1)
     report["subject_box"] = [int(v) for v in box]
+
+    # light wrap: the background's light spills onto the subject's edges
+    if spec.wrap > 0:
+        width = max(1.0, target_fw * 0.07)
+        canvas_rgb = H.light_wrap(canvas_rgb, canvas_a, target, width, spec.wrap)
+    report["wrap"] = spec.wrap
 
     # grain after placement so we measure noise near the subject
     if spec.grain == "auto":
@@ -240,6 +276,11 @@ def run(spec: Spec) -> dict:
         m = np.zeros((Ht, Wt), np.uint8)
         cv2.fillPoly(m, [np.array(poly, np.int32)], 1)
         occ = np.maximum(occ, cv2.GaussianBlur(m.astype(np.float32), (0, 0), 0.8))
+    # people in front block light: shade the subject where it is close to them
+    if spec.occ_shade > 0 and occ.any():
+        near_occ = cv2.GaussianBlur(occ, (0, 0), max(1.0, target_fw * 0.15))
+        shade = np.clip(near_occ, 0, 1) * spec.occ_shade
+        canvas_rgb = (canvas_rgb.astype(np.float32) * (1 - shade[..., None])).astype(np.uint8)
     final_a = canvas_a * (1 - occ)
 
     # --- shadows on what is behind the subject (never on people in front)
@@ -287,6 +328,9 @@ def run(spec: Spec) -> dict:
         lab_ref = np.median([H.lab_stats(target, H.skin_box(f, target.shape))[0] for f in refs], 0)
         report["skin_lab"] = {"result": [round(float(v), 1) for v in lab_res],
                               "ref_median": [round(float(v), 1) for v in lab_ref]}
+        rc = H.face_core(rf, out.shape)
+        report["face_tone_q5_95"]["result"] = [round(float(v)) for v in H.face_tone(out, rc)]
+        report["light_dir_lr_tb"]["result"] = [round(v, 3) for v in H.light_dir(out, rc)]
         report["sharpness"] = {"ref_median": round(ref_sharp, 3),
                                "result": round(H.sharpness(out, H.face_box_pad(rf, out.shape)), 3)}
     report["warnings"] = warnings

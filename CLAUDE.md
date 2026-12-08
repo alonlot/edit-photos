@@ -61,6 +61,11 @@ Keep user photos and all outputs in `work/` (git-ignored). Never commit photos o
      of the cutout shows in the photo.
    - `skin_lab` result vs ref_median: L within about 15, b within about 15.
    - `black_level`: subject black should equal the target black (haze match).
+   - `face_tone_q5_95`: face brightness quantiles (5..95%). `result` should be
+     close to `ref` (within about 10 each). A wide source range means harsh
+     source light; a narrow ref range means soft light at the target spot.
+   - `light_dir_lr_tb`: left/right and top/bottom light balance of the face.
+     `result` should be close to `ref` (within about 0.05).
    - `sharpness`: result near ref_median (0.5x to 1.5x is fine).
 
 6. **Look at the result. Never skip this.**
@@ -76,6 +81,10 @@ Keep user photos and all outputs in `work/` (git-ignored). Never commit photos o
    3. Cut edges: no straight cut line of the body is visible.
    4. Light: brightness, color cast and black level like the neighbors.
       Dark clothes must look as grey/hazy as the neighbors' dark clothes.
+      Compare the new face with the nearest real faces at 4x zoom: same
+      softness of light, same contrast, no hot forehead or dark jaw from the
+      source light, no green or orange shadows, hair not lighter than theirs.
+      Numbers that match do NOT prove the look is right: always look.
    5. Edges: no halo or old-background color around hair and arms.
    6. Sharpness and grain: not crisper or softer than the faces nearby.
    Then look at the full frame at normal size: does anyone stand out?
@@ -87,7 +96,13 @@ Keep user photos and all outputs in `work/` (git-ignored). Never commit photos o
    | too bright / dark | `--exposure` (strength) or move `--match` to faces in the same light |
    | wrong color cast | `--color 0.3..1.0` |
    | too vivid for a hazy photo | `--saturation 0.8` |
-   | flat vs. side-lit neighbors | `--light 180,0.15` (light from left), `0,0.15` from right |
+   | face contrast too high / too flat | `--tone 0.6..1.0` (default 0.8) |
+   | hot forehead, dark jaw (source top light) | `--deshade 0.9` (default 0.75) |
+   | face lit from the wrong side | `--relight 1.0` (default 0.8) |
+   | green/orange shadows on skin | `--skin-chroma 1.0` (default 0.8) |
+   | glow on hair or edges | `--wrap 0` (default 0.15) |
+   | too dark next to people in front | `--occ-shade 0.1` (default 0.2) |
+   | body side-lit differently (manual) | `--light 180,0.15` (light from left), `0,0.15` from right |
    | halo at edges | `--erode 2 --feather 1` |
    | too sharp / soft | `--blur 0.6` or `--blur -0.5` (negative = sharpen) |
    | no contact with ground (full body) | `--shadow dx,dy,blur,opacity` and `--ao 0.3` |
@@ -100,6 +115,21 @@ Keep user photos and all outputs in `work/` (git-ignored). Never commit photos o
 9. **Deliver** the best version (and one alternative placement if useful).
    Tell the user honestly what is weak (for example: clothes differ from the
    group, or only the head could be shown because the source photo has no legs).
+
+## How the light matching works (in order)
+
+1. Linear-RGB gains from skin to skin (exposure and white balance).
+2. De-shade: remove the source's large-scale face shading on the head only.
+3. Skin chroma by brightness: shadow and highlight skin colors like the neighbors.
+4. Relight: left/right and top/bottom balance of the head like the neighbors.
+5. Black level: lift blacks to the target's haze color.
+6. Tone curve on skin only: face quantiles to the neighbors' face quantiles.
+7. After placement: light wrap from the background, shade near people in front, grain.
+
+Lessons from testing: a face-only correction must never spread over the body
+(it made a black shirt grey), and a curve measured on skin must only touch
+skin (mask). Very small heads (eye distance under 12 px) are the hardest; check
+them at 4x or more.
 
 ## Limits (be honest with the user)
 
@@ -118,7 +148,7 @@ Keep user photos and all outputs in `work/` (git-ignored). Never commit photos o
 
 - `photoedit/faces.py`: YuNet detection, SFace identity.
 - `photoedit/segment.py`: rembg mattes (BiRefNet/u2net), color decontamination, guided filter, hole fill.
-- `photoedit/harmonize.py`: linear-RGB light gains, black level, sharpness metric, blur/sharpen, grain, light gradient.
+- `photoedit/harmonize.py`: light gains, de-shade, skin chroma, relight, tone curve, light wrap, black level, sharpness, grain.
 - `photoedit/composite.py`: `Spec` (all options) and `run()` (place, occlude, shadow, checks, report).
 - `photoedit/review.py`: grid overlay, face table, crops, side-by-side, identity.
 - A JSON spec works too: `python -m photoedit composite --spec work/plan/spec.json` (fields = `Spec`).

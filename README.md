@@ -23,7 +23,8 @@ or run `/add-person`. The full workflow is in [CLAUDE.md](CLAUDE.md).
 1. Cut out the person (BiRefNet portrait matte + foreground color estimation to remove old-background spill).
 2. Matte everyone already in the group (BiRefNet general + hole fill + guided filter) so they can stand in front.
 3. Scale from face geometry of the neighbors at the same depth (eye distance and face width).
-4. Match light in linear RGB from skin to skin (von Kries gains), then match the black level (haze/flare) in a converging loop.
+4. Match light: skin-to-skin gains in linear RGB, remove the source face shading, match skin color in shadows
+   vs highlights, light direction, black level (haze) and the face tone curve of the neighbors.
 5. Match sharpness with a contrast-independent detail ratio, then match sensor grain.
 6. Composite with occlusion, optional fade line, shadow and contact darkening.
 7. Report numbers and warnings, write a layers debug image, and check identity with SFace.
